@@ -17,7 +17,6 @@ rust-version = "1.88"
 any_spawner = "0.3.0"
 hydration_context = "0.3.0"
 codee = "0.3"
-reactive_graph = "0.2.10"
 leptos = "0.8.13"
 
 chrono = "0.4"
@@ -34,3 +33,4 @@ task-local = "0.1"
 
 web-sys = { version = "0.3", features = ["DomRect"] }
 tracing = "0.1"
+tokio = { version = "1.55.0", features = ["full"] }
