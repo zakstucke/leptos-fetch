@@ -2,27 +2,28 @@
 name = "example_blog"
 version = "0.1.0"
 edition = "2021"
+rust-version.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-rkyv = "0.8"
-tracing-wasm = "0.2"
-leptos = { version = "0.8", features = ["tracing"] }
-leptos_axum = { version = "0.8", optional = true }
-leptos_router = "0.8"
-serde = { version = "1", features = ["derive"] }
-axum = { version = "0.8", optional = true }
-tokio = { version = "1", features = ["full"], optional = true }
-console_error_panic_hook = "0.1"
-wasm-bindgen = "=0.2.103"
+rkyv = "0.8.18"
+tracing-wasm = "0.2.1"
+leptos = { workspace = true, features = ["tracing"] }
+leptos_axum = { version = "0.8.10", optional = true }
+leptos_router = "0.8.17"
+serde = { version = "1.0.230", features = ["derive"] }
+axum = { version = "0.8.9", optional = true }
+tokio = { workspace = true, optional = true }
+console_error_panic_hook = "0.1.7"
+wasm-bindgen = "0.2.130"
 lipsum = "0.9.1"
 futures.workspace = true
-send_wrapper = "0.6"
-tracing-subscriber = "0.3"
+send_wrapper.workspace = true
+tracing-subscriber = "0.3.24"
 parking_lot.workspace = true
-gloo-timers = { version = "0.3", features = ["futures"] }
+gloo-timers.workspace = true
 tracing.workspace = true
 leptos-fetch = { path = "../../leptos-fetch", features = ["devtools", "rkyv"] }
 

@@ -47,5 +47,5 @@ any_spawner = { workspace = true, features = ["tokio"] }
 codee = { workspace = true, features = ["msgpack_serde"] }
 hydration_context.workspace = true
 rstest = "0.26"
-tokio = { version = "1", features = ["full"] }
+tokio.workspace = true
 parking_lot = { workspace = true, features = ["deadlock_detection"] }

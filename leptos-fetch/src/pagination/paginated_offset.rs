@@ -372,10 +372,7 @@ impl<Item> SparseItems<Item> {
         // Check if we have all items in the range
         let mut result = Vec::with_capacity(count);
         for offset in start_offset..(start_offset + (count as u64)) {
-            match items.get(&offset) {
-                Some(item) => result.push(item),
-                None => return None, // Missing item, return None
-            }
+            result.push(items.get(&offset)?);
         }
 
         Some(result.into_iter().cloned().collect())
