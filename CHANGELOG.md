@@ -7,6 +7,9 @@ All notable changes to this project are documented in this file.
 - Refresh locked dependencies.
 - Update build tooling and pin CI actions and dependencies to commit hashes.
 
+### Fixed
+- Keep all resources for the same query reactive after hydration, including subscribers inside routed views. (closes [#68](https://github.com/zakstucke/leptos-fetch/issues/68)).
+
 ## [0.4.10](https://github.com/zakstucke/leptos-fetch/releases/tag/v0.4.10)
 ### Fixed
 - Prevent `Transition` components showing the fallback on second query load, if the initial query was already cached and resolved synchronously. (closes [#64](https://github.com/zakstucke/leptos-fetch/issues/64)). ([#67](https://github.com/zakstucke/leptos-fetch/pull/67))

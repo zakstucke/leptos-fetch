@@ -2144,6 +2144,204 @@ mod test {
             .await;
     }
 
+    /// Hydrated resources for the same query must all observe later cache updates.
+    #[cfg(feature = "ssr")]
+    #[rstest]
+    #[case::set_query(false)]
+    #[case::invalidate_query(true)]
+    #[tokio::test]
+    async fn test_hydrated_resources_all_observe_cache_updates(
+        #[values(false, true)] blocking: bool,
+        #[case] invalidate: bool,
+    ) {
+        identify_parking_lot_deadlocks();
+        tokio::task::LocalSet::new()
+            .run_until(async move {
+                let server_value = Arc::new(AtomicUsize::new(1));
+                let fetch_calls = Arc::new(AtomicUsize::new(0));
+                let fetcher = QueryScope::new({
+                    let server_value = server_value.clone();
+                    let fetch_calls = fetch_calls.clone();
+                    move |()| {
+                        fetch_calls.fetch_add(1, Ordering::Relaxed);
+                        std::future::ready(server_value.load(Ordering::Relaxed))
+                    }
+                });
+                let make_resource = |client: QueryClient| {
+                    if blocking {
+                        client.arc_resource_blocking(fetcher.clone(), || ())
+                    } else {
+                        client.arc_resource(fetcher.clone(), || ())
+                    }
+                };
+                // Render two resources for the same query on the server.
+                let (ssr_client, ssr_ctx, _ssr_owner) = prep_server!();
+                let ssr_first = make_resource(ssr_client);
+                let ssr_second = make_resource(ssr_client);
+                assert_eq!(ssr_first.await, 1);
+                assert_eq!(ssr_second.await, 1);
+
+                // Hydrate both resources from the server's data.
+                let (client, _owner) = prep_client!(ssr_ctx);
+                let first = make_resource(client);
+                let second = make_resource(client);
+                assert_eq!(first.clone().await, 1);
+                assert_eq!(second.clone().await, 1);
+                tick!(); // Populate the browser cache and attach both resources.
+                assert_eq!(
+                    fetch_calls.load(Ordering::Relaxed),
+                    1,
+                    "hydration must reuse the streamed value"
+                );
+
+                if invalidate {
+                    server_value.store(42, Ordering::Relaxed);
+                    client.invalidate_query(fetcher.clone(), ());
+                } else {
+                    client.set_query(fetcher.clone(), (), 42);
+                }
+                tick!();
+
+                assert_eq!(first.await, 42, "first hydrated subscriber");
+                assert_eq!(second.await, 42, "second hydrated subscriber");
+                assert_eq!(fetch_calls.load(Ordering::Relaxed), if invalidate { 2 } else { 1 });
+            })
+            .await;
+    }
+
+    /// Attaching hydrated subscribers must not refetch or notify their consumers.
+    #[cfg(feature = "ssr")]
+    #[rstest]
+    #[tokio::test]
+    async fn test_hydrated_resources_attach_without_reloading(#[values(false, true)] blocking: bool) {
+        identify_parking_lot_deadlocks();
+        tokio::task::LocalSet::new()
+            .run_until(async move {
+                let fetch_calls = Arc::new(AtomicUsize::new(0));
+                let fetcher = QueryScope::new({
+                    let fetch_calls = fetch_calls.clone();
+                    move |()| {
+                        fetch_calls.fetch_add(1, Ordering::Relaxed);
+                        std::future::ready(1_usize)
+                    }
+                });
+                let make_resource = |client: QueryClient| {
+                    if blocking {
+                        client.arc_resource_blocking(fetcher.clone(), || ())
+                    } else {
+                        client.arc_resource(fetcher.clone(), || ())
+                    }
+                };
+                // Render two resources for the same query on the server.
+                let (ssr_client, ssr_ctx, _ssr_owner) = prep_server!();
+                let ssr_first = make_resource(ssr_client);
+                let ssr_second = make_resource(ssr_client);
+                assert_eq!(ssr_first.await, 1);
+                assert_eq!(ssr_second.await, 1);
+
+                // An immediate stale time exposes any unwanted hydration fetch.
+                let (client, _owner) = prep_client!(ssr_ctx);
+                let client = client.with_options(QueryOptions::default().with_stale_time(std::time::Duration::ZERO));
+                let first = make_resource(client);
+                let second = make_resource(client);
+                assert_eq!(first.clone().await, 1);
+                assert_eq!(second.clone().await, 1);
+                // Each effect runs once now. Attachment must not run it again.
+                let effect_runs = Arc::new(AtomicUsize::new(0));
+                let _effects = [first.clone(), second.clone()].map(|resource| {
+                    let effect_runs = effect_runs.clone();
+                    RenderEffect::new_isomorphic(move |_| {
+                        resource.track();
+                        effect_runs.fetch_add(1, Ordering::Relaxed);
+                    })
+                });
+                assert_eq!(effect_runs.load(Ordering::Relaxed), 2);
+                tick!(); // Run the hydration effects after the consumers subscribe.
+
+                assert_eq!(first.get_untracked(), Some(1));
+                assert_eq!(second.get_untracked(), Some(1));
+                assert_eq!(
+                    effect_runs.load(Ordering::Relaxed),
+                    2,
+                    "attachment must not notify consumers or rebuild Suspense children"
+                );
+                assert_eq!(
+                    fetch_calls.load(Ordering::Relaxed),
+                    1,
+                    "attaching hydrated subscribers must not run the fetcher"
+                );
+            })
+            .await;
+    }
+
+    /// CSR subscribers must share cached or pending queries and observe later updates.
+    #[rstest]
+    #[case::set_query(false)]
+    #[case::invalidate_query(true)]
+    #[tokio::test]
+    async fn test_csr_resources_all_observe_cache_updates(
+        #[values(false, true)] blocking: bool,
+        #[values(false, true)] yield_before_resolving: bool,
+        #[case] invalidate: bool,
+    ) {
+        identify_parking_lot_deadlocks();
+        tokio::task::LocalSet::new()
+            .run_until(async move {
+                _ = Executor::init_tokio();
+                // CSR mounts without a hydration context.
+                let _owner = Owner::new_root(None);
+                let client = QueryClient::new();
+                let fetched_value = Arc::new(AtomicUsize::new(1));
+                let fetch_calls = Arc::new(AtomicUsize::new(0));
+                let fetcher = QueryScope::new({
+                    let fetched_value = fetched_value.clone();
+                    let fetch_calls = fetch_calls.clone();
+                    move |()| {
+                        fetch_calls.fetch_add(1, Ordering::Relaxed);
+                        let value = fetched_value.load(Ordering::Relaxed);
+                        async move {
+                            if yield_before_resolving {
+                                tokio::task::yield_now().await;
+                            }
+                            value
+                        }
+                    }
+                });
+                let make_resource = || {
+                    if blocking {
+                        client.arc_resource_blocking(fetcher.clone(), || ())
+                    } else {
+                        client.arc_resource(fetcher.clone(), || ())
+                    }
+                };
+                let first = make_resource();
+                let second = make_resource();
+                if yield_before_resolving {
+                    // Both subscribers must be waiting on the same in-flight fetch.
+                    assert_eq!(first.get_untracked(), None);
+                    assert_eq!(second.get_untracked(), None);
+                    assert_eq!(client.get_cached_query(&fetcher, ()), None);
+                }
+                assert_eq!(first.clone().await, 1);
+                assert_eq!(second.clone().await, 1);
+                tick!(); // Let both resources attach to the shared query.
+                assert_eq!(fetch_calls.load(Ordering::Relaxed), 1);
+
+                if invalidate {
+                    fetched_value.store(42, Ordering::Relaxed);
+                    client.invalidate_query(fetcher.clone(), ());
+                } else {
+                    client.set_query(fetcher.clone(), (), 42);
+                }
+                tick!();
+
+                assert_eq!(first.await, 42, "first CSR subscriber");
+                assert_eq!(second.await, 42, "second CSR subscriber");
+                assert_eq!(fetch_calls.load(Ordering::Relaxed), if invalidate { 2 } else { 1 });
+            })
+            .await;
+    }
+
     /// Regression test for https://github.com/zakstucke/leptos-fetch/issues/64
     ///
     /// When data is prefetched, resources should still go through an async suspend-resolve

@@ -16,6 +16,7 @@ use leptos::{
         ArcRwSignal, ArcSignal, Effect, Get, GetUntracked, LocalStorage, Owner, Read, ReadUntracked, Set, Signal,
         Track, provide_context,
     },
+    reactive::graph::{Observer, WithObserver},
     server::{ArcLocalResource, ArcResource, FromEncodedStr, IntoEncodedString, LocalResource, Resource},
 };
 use send_wrapper::SendWrapper;
@@ -524,6 +525,7 @@ impl<Codec: 'static> QueryClient<Codec> {
         let query_options = query_scope.options();
 
         let buster_if_uncached = ArcRwSignal::new(new_buster_id());
+        let source_memo_observer = Arc::new(parking_lot::Mutex::new(None));
         let resource_id = new_resource_id();
 
         // To call .mark_resource_dropped() when the resource is dropped:
@@ -535,7 +537,9 @@ impl<Codec: 'static> QueryClient<Codec> {
                 let buster_if_uncached = buster_if_uncached.clone();
                 let drop_guard = drop_guard.clone();
                 let keyer = keyer.clone();
+                let source_memo_observer = source_memo_observer.clone();
                 move || {
+                    *source_memo_observer.lock() = Observer::get();
                     if let Some(key) = keyer().into_maybe_key() {
                         let key_hash = KeyHash::new(&key);
                         drop_guard.set_active_key(key_hash);
@@ -716,6 +720,16 @@ impl<Codec: 'static> QueryClient<Codec> {
                                     let query_scope_query_info = || QueryScopeQueryInfo::new(&query_scope, &key);
                                     let key_hash = KeyHash::new(&key);
 
+                                    let attach_resource_to_query = |cached: &Query<K, V>| {
+                                        cached.mark_resource_active(resource_id);
+                                        // Resources created before the query is cached track a private buster.
+                                        // Subscribe this resource's source memo to the shared buster without reloading.
+                                        // with_observer makes track() subscribe the memo, not this effect.
+                                        if let Some(observer) = source_memo_observer.lock().as_ref() {
+                                            observer.with_observer(|| cached.buster.track());
+                                        }
+                                    };
+
                                     // Had a bug in tests where:
                                     // calling client.resource() multiple
                                     // times, previous impl would only run
@@ -733,10 +747,9 @@ impl<Codec: 'static> QueryClient<Codec> {
                                     //   cancels the actual new query
                                     //   loading to replace invalidated one
                                     // So have to have a client wide
-                                    // protector, to make sure the effect
-                                    // really only runs once on the client,
-                                    // even if resource() called multiple
-                                    // times.
+                                    // protector, to write the streamed
+                                    // value only once per query, even if
+                                    // resource() is called multiple times.
                                     if (cfg!(test) || cfg!(not(feature = "ssr"))) && 
                                         // Preventing memory leak, issue is only for first render:
                                         (Utc::now() - client_created_at).num_seconds() < 10
@@ -750,6 +763,9 @@ impl<Codec: 'static> QueryClient<Codec> {
                                         let key = (scope_lookup.scope_id, query_scope_info.cache_key, key_hash);
                                         let mut guard = ALREADY_SEEN.lock();
                                         if guard.contains_key(&key) {
+                                            if let Some(cached) = scope.get(&key_hash) {
+                                                attach_resource_to_query(cached);
+                                            }
                                             return;
                                         }
                                         guard.insert(key, ());
@@ -794,10 +810,7 @@ impl<Codec: 'static> QueryClient<Codec> {
                                         );
                                         scope.insert(key_hash, query);
                                     }
-                                    scope
-                                        .get(&key_hash)
-                                        .expect("Just inserted")
-                                        .mark_resource_active(resource_id)
+                                    attach_resource_to_query(scope.get(&key_hash).expect("Just inserted"));
                                 }
                             },
                         );
